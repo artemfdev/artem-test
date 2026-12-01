@@ -14,7 +14,7 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - name: Approve when docs-only
+      - name: Approve when docs-only, otherwise withdraw
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -23,7 +23,9 @@ jobs:
           echo "$files"
           if echo "$files" | grep -qvE '\.md$'; then
             echo "Not docs-only: no approval."
-            :
+            for id in $(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --jq '.[] | select(.user.login=="github-actions[bot]" and .state=="APPROVED") | .id'); do
+              gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews/$id/dismissals" -f message="No longer docs-only." -f event=DISMISS --jq '"dismissed review \(.id)"'
+            done
           else
             gh pr review "$PR" --repo "$GITHUB_REPOSITORY" --approve --body "Test - docs only, approved by the workflow token."
           fi
