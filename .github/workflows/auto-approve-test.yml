@@ -1,0 +1,21 @@
+name: Auto-approve test
+
+# Test only: does an approval from the built-in workflow token count toward
+# a ruleset's required approvals? Runs from the base branch, and only for
+# branches of this repository, never for forks.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  approve:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Approve with the built-in token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr review ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --approve --body "Test: approved by the workflow token."
