@@ -1,3 +1,4 @@
 # artem-test
 Test change for the bot-approval check.
 Second test line.
+Third docs line.
