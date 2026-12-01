@@ -4,3 +4,4 @@ Second test line.
 Third docs line.
 Line A.
 Line B.
+Line C.
