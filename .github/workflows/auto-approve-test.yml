@@ -1,8 +1,7 @@
 name: Auto-approve test
 
-# Test only: does an approval from the built-in workflow token count toward
-# a ruleset's required approvals? Runs from the base branch, and only for
-# branches of this repository, never for forks.
+# Test only. Approves a pull request when every changed file is Markdown.
+# Runs from the base branch, and only for branches of this repository.
 on:
   pull_request_target:
     types: [opened, reopened, synchronize]
@@ -15,9 +14,16 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - name: Approve with the built-in token
+      - name: Approve when docs-only
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          gh pr review "$PR" --repo "$GITHUB_REPOSITORY" --approve --body "Test - approved by the workflow token."
+          files=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json files --jq '.files[].path')
+          echo "$files"
+          if echo "$files" | grep -qvE '\.md$'; then
+            echo "Not docs-only: no approval."
+            :
+          else
+            gh pr review "$PR" --repo "$GITHUB_REPOSITORY" --approve --body "Test - docs only, approved by the workflow token."
+          fi
