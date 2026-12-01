@@ -27,5 +27,5 @@ jobs:
               gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews/$id/dismissals" -f message="No longer docs-only." -f event=DISMISS --jq '"dismissed review \(.id)"'
             done
           else
-            gh pr review "$PR" --repo "$GITHUB_REPOSITORY" --approve --body "Test - docs only, approved by the workflow token."
+            gh api -X POST "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" -f event=APPROVE -f body="Test - docs only, approved by the workflow token." --jq '"created review \(.id): \(.state)"'
           fi
