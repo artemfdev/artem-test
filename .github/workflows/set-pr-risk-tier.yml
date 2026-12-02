@@ -15,9 +15,10 @@ on:
 
 permissions: {}
 
+# Each run reads the PR as it is now and sets everything again, so a newer run replaces an older one.
 concurrency:
   group: set-pr-risk-tier-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   # false ⇒ label only: approve nothing, and withdraw the approvals this workflow gave.
