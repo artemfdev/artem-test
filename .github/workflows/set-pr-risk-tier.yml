@@ -1,0 +1,130 @@
+name: Set PR risk tier
+
+# Gives each PR a risk tier (low, medium or high) with .github/scripts/pr_risk_tier.rb, from
+# the path lists in .github/scripts/pr_risk_tier.yml. The tier shows as a risk:* label and in
+# the job summary. The workflow also approves a low-tier PR, so it merges without a person's
+# review, and withdraws that approval when a later push is no longer low. Medium and high
+# always wait for a person.
+#
+# pull_request_target ⇒ this file, the script and its path lists come from the base branch,
+# so a PR cannot change the rules that judge it. PR code is never checked out or run; only
+# file names and the two versions of Gemfile.lock are read, through the API.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: set-pr-risk-tier-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  # false ⇒ label only: approve nothing, and withdraw the approvals this workflow gave.
+  AUTO_APPROVE_LOW_RISK: true
+
+jobs:
+  classify:
+    # Same-repository PRs into the default branch only: the merge rule lives there.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: repos/${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      # jq filter for the PR's reviews: the ids of this workflow's approvals that still stand.
+      OWN_APPROVALS: '.[] | select(.user.login == "github-actions[bot]" and .state == "APPROVED") | .id'
+    steps:
+      - name: Checkout the base branch's script and path lists
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/scripts
+          persist-credentials: false
+
+      - name: Install Ruby
+        uses: ruby/setup-ruby@v1
+
+      - name: Read the PR's changed files
+        id: pr
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          gh api "$REPO/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          head_sha=$(jq -r .head.sha "$RUNNER_TEMP/pr.json")
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          echo "changed_files=$(jq -r .changed_files "$RUNNER_TEMP/pr.json")" >> "$GITHUB_OUTPUT"
+
+          gh api --paginate "$REPO/pulls/$PR/files" --jq '.[] | {filename, previous_filename} | @json' > "$RUNNER_TEMP/files"
+
+          # Gemfile.lock where the PR branched off and at its head, for the script to compare.
+          merge_base=$(gh api "$REPO/compare/$BASE_SHA...$head_sha" --jq .merge_base_commit.sha)
+          gh api "$REPO/contents/Gemfile.lock?ref=$merge_base" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/base.lock"
+          gh api "$REPO/contents/Gemfile.lock?ref=$head_sha" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/head.lock"
+
+      # The script prints its report and sets this step's `tier` output.
+      - name: Classify the PR
+        id: tier
+        env:
+          CHANGED_FILES: ${{ steps.pr.outputs.changed_files }}
+        run: |
+          ruby .github/scripts/pr_risk_tier.rb "$RUNNER_TEMP/files" "$CHANGED_FILES" \
+            "$RUNNER_TEMP/base.lock" "$RUNNER_TEMP/head.lock" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # One risk:* label at a time. Runs after a failed step too, to clear a label that no longer holds.
+      - name: Set the risk label
+        if: ${{ !cancelled() }}
+        env:
+          TIER: ${{ steps.tier.outputs.tier }}
+        run: |
+          for other in low medium high; do
+            [ "$other" = "$TIER" ] || gh api -X DELETE "$REPO/issues/$PR/labels/risk:$other" --silent 2>/dev/null || true
+          done
+          [ -n "$TIER" ] || exit 0
+
+          # Green for low, the tier that needs no review; two shades of amber for the rest.
+          case "$TIER" in
+            low) color=c2e0c6 description="Low risk: no review required" ;;
+            medium) color=fbe5b0 description="Medium risk: needs a review" ;;
+            high) color=f7c98b description="High risk: needs a review, touches a sensitive area" ;;
+          esac
+          # Creates the label on first use; after that the call fails and is ignored.
+          gh api -X POST "$REPO/labels" -f name="risk:$TIER" -f color="$color" -f description="$description" --silent 2>/dev/null || true
+          gh api -X POST "$REPO/issues/$PR/labels" -f "labels[]=risk:$TIER" --silent ||
+            echo "::warning::Could not add the risk:$TIER label."
+
+      - name: Approve a low-tier PR
+        if: ${{ env.AUTO_APPROVE_LOW_RISK == 'true' && steps.tier.outputs.tier == 'low' }}
+        env:
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          standing=$(gh api --paginate "$REPO/pulls/$PR/reviews" --jq "$OWN_APPROVALS")
+          if [ -n "$standing" ]; then
+            echo "This workflow's approval already stands."
+          else
+            gh api -X POST "$REPO/pulls/$PR/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA" \
+              -f body="Risk tier: low. Every changed file is on the low list in .github/scripts/pr_risk_tier.yml. Approved by rule; no review required." \
+              --jq '"Approved: review \(.id)"'
+          fi
+
+      # Runs after a failed step too: when the tier is unknown, an earlier approval must not stand.
+      - name: Withdraw this workflow's approval when it no longer applies
+        if: ${{ !cancelled() && (steps.tier.outputs.tier != 'low' || env.AUTO_APPROVE_LOW_RISK != 'true') }}
+        env:
+          TIER: ${{ steps.tier.outputs.tier || 'unknown' }}
+        run: |
+          reason="Risk tier is now $TIER"
+          [ "$TIER" != low ] || reason="Approving low-risk PRs is switched off"
+          standing=$(gh api --paginate "$REPO/pulls/$PR/reviews" --jq "$OWN_APPROVALS")
+          for id in $standing; do
+            gh api -X PUT "$REPO/pulls/$PR/reviews/$id/dismissals" -f event=DISMISS \
+              -f message="$reason: a review is required." --jq '"Withdrew: review \(.id)"'
+          done

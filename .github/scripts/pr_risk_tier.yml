@@ -1,0 +1,16 @@
+# Test copy of the path rules, with generic paths.
+low:
+  - "**/README.md"
+  - "**/CHANGELOG.md"
+  - "docs/**/*"
+
+high:
+  data:
+    - "db/migrate/**/*"
+
+  pipeline and agent setup:
+    - ".github/**/*"
+    - "**/{AGENTS,CLAUDE}.md"
+
+  dependencies:
+    - "Gemfile"
